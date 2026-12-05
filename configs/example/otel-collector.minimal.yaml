@@ -22,6 +22,11 @@ extensions:
   health_check:
     endpoint: "127.0.0.1:13133"
 
+  # Server-side authenticator for the gRPC receiver (verifies the API key).
+  tfoauth:
+    api_key_id: "${env:TELEMETRYFLOW_API_KEY_ID}"
+    api_key_secret: "${env:TELEMETRYFLOW_API_KEY_SECRET}"
+
 receivers:
   otlp:
     protocols:
@@ -32,6 +37,10 @@ receivers:
           cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
           key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
           min_version: "1.2"
+        # Per-request API-key auth: every gRPC Export must carry
+        # x-telemetryflow-key-id/-secret metadata (verified by tfoauth).
+        auth:
+          authenticator: tfoauth
       http:
         endpoint: "0.0.0.0:4318"
         transport: tcp
@@ -62,7 +71,7 @@ exporters:
     namespace: telemetryflow
 
 service:
-  extensions: [health_check]
+  extensions: [health_check, tfoauth]
 
   pipelines:
     traces:

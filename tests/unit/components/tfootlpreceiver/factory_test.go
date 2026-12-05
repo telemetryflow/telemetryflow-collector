@@ -48,10 +48,10 @@ func TestCreateDefaultConfig(t *testing.T) {
 	assert.NotNil(t, oCfg.Protocols.GRPC)
 	assert.NotNil(t, oCfg.Protocols.HTTP)
 
-	// Check default v2 settings
+	// Check default v2 settings (secure-by-default: validate the secret).
 	assert.True(t, oCfg.EnableV2Endpoints)
 	assert.True(t, oCfg.V2Auth.Required)
-	assert.False(t, oCfg.V2Auth.ValidateSecret)
+	assert.True(t, oCfg.V2Auth.ValidateSecret)
 	assert.Empty(t, oCfg.V2Auth.ValidAPIKeyIDs)
 
 	// Check default URL paths

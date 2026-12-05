@@ -49,6 +49,12 @@ extensions:
   pprof:
     endpoint: "127.0.0.1:1777"
 
+  # TFO Authentication Extension — server-side authenticator for the gRPC
+  # receiver (verifies x-telemetryflow-key-id/-secret). Set the env vars.
+  tfoauth:
+    api_key_id: "${env:TELEMETRYFLOW_API_KEY_ID}"
+    api_key_secret: "${env:TELEMETRYFLOW_API_KEY_SECRET}"
+
 # =============================================================================
 # RECEIVERS - How telemetry data enters the collector
 # =============================================================================
@@ -67,6 +73,10 @@ receivers:
           cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
           key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
           min_version: "1.2"
+        # Per-request API-key auth: every gRPC Export must carry
+        # x-telemetryflow-key-id/-secret metadata (verified by tfoauth).
+        auth:
+          authenticator: tfoauth
         keepalive:
           server_parameters:
             max_connection_idle: 15s
@@ -312,7 +322,7 @@ exporters:
 # SERVICE - Defines active components and pipelines
 # =============================================================================
 service:
-  extensions: [health_check, zpages, pprof]
+  extensions: [health_check, zpages, pprof, tfoauth]
 
   pipelines:
     # -------------------------------------------------------------------------

@@ -96,6 +96,10 @@ receivers:
           cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
           key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
           min_version: "1.2"
+        # Per-request API-key auth on the gRPC gateway: every Export call must
+        # carry x-telemetryflow-key-id/-secret metadata (verified by tfoauth).
+        auth:
+          authenticator: tfoauth
       http:
         endpoint: "0.0.0.0:4318"
         transport: tcp

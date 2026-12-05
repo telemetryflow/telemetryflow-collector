@@ -20,12 +20,29 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
+	"go.opentelemetry.io/collector/client"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/extension"
+	"go.opentelemetry.io/collector/extension/extensionauth"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// gRPC/HTTP metadata header names carrying the TFO API key credentials.
+// gRPC metadata keys are always lower-case; HTTP headers are canonicalized.
+// Lookups are case-insensitive so the same authenticator serves both.
+const (
+	metaKeyID     = "x-telemetryflow-key-id"
+	metaKeySecret = "x-telemetryflow-key-secret"
+)
+
+// Ensure the extension satisfies the collector's server-authenticator contract
+// so it can be referenced from a receiver's `auth:` configuration (configauth).
+var _ extensionauth.Server = (*tfoAuthExtension)(nil)
 
 // tfoAuthExtension provides TFO API key authentication.
 type tfoAuthExtension struct {
@@ -138,6 +155,83 @@ func (e *tfoAuthExtension) validateCredentials(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// Authenticate implements extensionauth.Server so the TFO auth extension can be
+// wired as the OTLP gRPC receiver's server-side authenticator (configauth).
+//
+// It reads the TFO API key id + secret from request metadata (gRPC metadata or
+// HTTP headers, looked up case-insensitively), enforces the tfk_/tfs_ format
+// floor used by the HTTP v2 path, then verifies the pair with the same
+// constant-time keyed comparison (VerifyInbound). On success the authenticated
+// key id is attached to the context as client auth data so downstream
+// components derive tenancy from the key — never from the payload.
+//
+// Fail-closed: any missing, malformed, or non-matching credential is rejected
+// with gRPC UNAUTHENTICATED(16). Disabled/expired key-state and rate limiting
+// are enforced authoritatively by the TFO Platform backend the collector
+// forwards to; locally the extension verifies the configured active credential.
+func (e *tfoAuthExtension) Authenticate(ctx context.Context, sources map[string][]string) (context.Context, error) {
+	keyID := firstHeaderValue(sources, metaKeyID)
+	keySecret := firstHeaderValue(sources, metaKeySecret)
+
+	if keyID == "" || keySecret == "" {
+		return ctx, status.Error(codes.Unauthenticated,
+			"missing TelemetryFlow API key metadata (x-telemetryflow-key-id / x-telemetryflow-key-secret)")
+	}
+	if !strings.HasPrefix(keyID, "tfk_") {
+		return ctx, status.Error(codes.Unauthenticated,
+			"invalid TelemetryFlow API Key ID format (expected tfk_xxx)")
+	}
+	if !strings.HasPrefix(keySecret, "tfs_") {
+		return ctx, status.Error(codes.Unauthenticated,
+			"invalid TelemetryFlow API Key Secret format (expected tfs_xxx)")
+	}
+	if !e.VerifyInbound(keyID, keySecret) {
+		// Covers a wrong secret, an unknown/rotated key id, and the fail-closed
+		// passthrough case (no active credential configured to verify against).
+		return ctx, status.Error(codes.Unauthenticated, "invalid TelemetryFlow API credentials")
+	}
+
+	// Attach the authenticated key id to the context (org-from-key, not payload).
+	info := client.FromContext(ctx)
+	info.Auth = &tfoAuthData{keyID: keyID}
+	return client.NewContext(ctx, info), nil
+}
+
+// firstHeaderValue returns the first value for the given header, matching the
+// key case-insensitively. gRPC metadata uses lower-case keys while HTTP headers
+// are canonicalized, so a case-insensitive scan handles both transports.
+func firstHeaderValue(sources map[string][]string, key string) string {
+	if v, ok := sources[key]; ok && len(v) > 0 {
+		return v[0]
+	}
+	for k, v := range sources {
+		if strings.EqualFold(k, key) && len(v) > 0 {
+			return v[0]
+		}
+	}
+	return ""
+}
+
+// tfoAuthData carries the authenticated principal downstream. It implements
+// client.AuthData so pipeline components can read the verified API key id
+// (tenancy is derived from this, never from telemetry payload attributes).
+type tfoAuthData struct {
+	keyID string
+}
+
+func (d *tfoAuthData) GetAttribute(name string) any {
+	switch name {
+	case "api_key_id":
+		return d.keyID
+	default:
+		return nil
+	}
+}
+
+func (d *tfoAuthData) GetAttributeNames() []string {
+	return []string{"api_key_id"}
 }
 
 // maskAPIKey masks an API key for logging (shows first 8 chars only).
