@@ -82,8 +82,8 @@ func createDefaultConfig() component.Config {
 		},
 		EnableV2Endpoints: true,
 		V2Auth: V2AuthConfig{
-			Required:       true,  // v2 endpoints require TFO auth by default
-			ValidateSecret: false, // Only validate API Key ID presence by default
+			Required:       true, // v2 endpoints require TFO auth by default
+			ValidateSecret: true, // secure-by-default: validate the API Key Secret, not just the ID
 		},
 	}
 }

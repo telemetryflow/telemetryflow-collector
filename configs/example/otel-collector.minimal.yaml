@@ -18,17 +18,27 @@
 # =============================================================================
 
 extensions:
+  # Loopback only (bind pod IP in k8s for kubelet probes).
   health_check:
-    endpoint: "0.0.0.0:13133"
+    endpoint: "127.0.0.1:13133"
 
 receivers:
   otlp:
     protocols:
       grpc:
         endpoint: "0.0.0.0:4317"
+        # Secure-by-default: TLS (min 1.2) on the public gRPC ingest endpoint.
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
       http:
         endpoint: "0.0.0.0:4318"
         transport: tcp
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
 
 processors:
   batch:
@@ -46,8 +56,9 @@ exporters:
     sampling_initial: 5
     sampling_thereafter: 200
 
+  # Loopback only; bind pod IP in k8s if scraped by Prometheus.
   prometheus:
-    endpoint: "0.0.0.0:8889"
+    endpoint: "127.0.0.1:8889"
     namespace: telemetryflow
 
 service:
@@ -78,5 +89,6 @@ service:
         - pull:
             exporter:
               prometheus:
-                host: "0.0.0.0"
+                # Self-observability metrics — loopback only (bind pod IP in k8s).
+                host: "127.0.0.1"
                 port: 8888

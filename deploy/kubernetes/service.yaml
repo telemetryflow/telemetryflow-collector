@@ -42,8 +42,5 @@ spec:
       port: 13133
       targetPort: health
       protocol: TCP
-    # zPages debug UI
-    - name: zpages
-      port: 55679
-      targetPort: zpages
-      protocol: TCP
+    # zPages (55679) and pprof (1777) are intentionally NOT exposed: they bind to
+    # loopback in the collector config. Reach them with `kubectl port-forward`.

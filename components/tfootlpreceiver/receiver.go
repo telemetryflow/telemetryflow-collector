@@ -37,11 +37,23 @@ import (
 	"google.golang.org/grpc"
 )
 
+// inboundVerifier is implemented by auth extensions (e.g. tfoauth) that can
+// cryptographically verify an inbound API Key ID + Secret. It is resolved from
+// the collector host's extensions when v2_auth.authenticator is configured and
+// is used to verify the secret (not just its format) on v2 endpoints.
+type inboundVerifier interface {
+	VerifyInbound(keyID, keySecret string) bool
+}
+
 // tfoOTLPReceiver is the TFO-enhanced OTLP receiver with v1/v2 endpoint support.
 type tfoOTLPReceiver struct {
 	cfg      *Config
 	settings *receiver.Settings
 	logger   *zap.Logger
+
+	// verifier, when non-nil, cryptographically verifies inbound API Key
+	// Secrets on v2 endpoints. Resolved from host extensions at Start.
+	verifier inboundVerifier
 
 	// Consumers
 	tracesConsumer  consumer.Traces
@@ -143,16 +155,21 @@ func (r *tfoOTLPReceiver) Start(ctx context.Context, host component.Host) error 
 	r.started = true
 	r.mu.Unlock()
 
+	// Resolve the optional inbound-secret verifier from host extensions.
+	if err := r.resolveVerifier(host); err != nil {
+		return err
+	}
+
 	// Start gRPC server if configured
 	if r.cfg.Protocols.GRPC != nil {
-		if err := r.startGRPC(ctx); err != nil {
+		if err := r.startGRPC(ctx, host); err != nil {
 			return err
 		}
 	}
 
 	// Start HTTP server if configured
 	if r.cfg.Protocols.HTTP != nil {
-		if err := r.startHTTP(ctx); err != nil {
+		if err := r.startHTTP(ctx, host); err != nil {
 			return err
 		}
 	}
@@ -166,18 +183,54 @@ func (r *tfoOTLPReceiver) Start(ctx context.Context, host component.Host) error 
 	return nil
 }
 
-// startGRPC starts the gRPC server.
-func (r *tfoOTLPReceiver) startGRPC(ctx context.Context) error {
+// resolveVerifier wires the optional inbound-secret verifier from a configured
+// authenticator extension (v2_auth.authenticator). This is the recommended
+// secure path for validate_secret: the extension holds the secret material and
+// performs constant-time verification, so the receiver never stores secrets.
+func (r *tfoOTLPReceiver) resolveVerifier(host component.Host) error {
+	authID := r.cfg.V2Auth.Authenticator
+	if authID == nil {
+		return nil
+	}
+	if host == nil {
+		return fmt.Errorf("tfootlpreceiver: v2_auth.authenticator %q configured but host provides no extensions", authID.String())
+	}
+	ext, ok := host.GetExtensions()[*authID]
+	if !ok {
+		return fmt.Errorf("tfootlpreceiver: v2_auth.authenticator extension %q not found among configured extensions", authID.String())
+	}
+	v, ok := ext.(inboundVerifier)
+	if !ok {
+		return fmt.Errorf("tfootlpreceiver: extension %q does not support inbound API key verification", authID.String())
+	}
+	r.verifier = v
+	r.logger.Info("TFO OTLP v2 secret verification wired to authenticator extension",
+		zap.String("authenticator", authID.String()),
+	)
+	return nil
+}
+
+// startGRPC starts the gRPC server. TLS and server-side auth are applied from
+// the receiver's grpc protocol config (configgrpc.ServerConfig), so a `tls:`
+// block or `auth:` extension in YAML is honored — this is the secure ingest
+// gateway agents connect to by default.
+func (r *tfoOTLPReceiver) startGRPC(ctx context.Context, host component.Host) error {
 	endpoint := r.cfg.Protocols.GRPC.NetAddr.Endpoint
 	if endpoint == "" {
 		endpoint = DefaultGRPCEndpoint
 	}
 
-	opts := []grpc.ServerOption{
-		grpc.MaxRecvMsgSize(4 * 1024 * 1024), // 4 MiB default
+	var exts map[component.ID]component.Component
+	if host != nil {
+		exts = host.GetExtensions()
 	}
 
-	r.grpcServer = grpc.NewServer(opts...)
+	// ToServer applies TLS (grpc.Creds) and the auth interceptor from config.
+	grpcServer, err := r.cfg.Protocols.GRPC.ToServer(ctx, exts, r.settings.TelemetrySettings)
+	if err != nil {
+		return fmt.Errorf("failed to build gRPC server: %w", err)
+	}
+	r.grpcServer = grpcServer
 
 	// Register OTLP gRPC services
 	ptraceotlp.RegisterGRPCServer(r.grpcServer, &traceServer{r: r})
@@ -201,8 +254,10 @@ func (r *tfoOTLPReceiver) startGRPC(ctx context.Context) error {
 	return nil
 }
 
-// startHTTP starts the HTTP server with v1 and v2 endpoints.
-func (r *tfoOTLPReceiver) startHTTP(ctx context.Context) error {
+// startHTTP starts the HTTP server with v1 and v2 endpoints. TLS and CORS are
+// applied from the receiver's http protocol config (confighttp.ServerConfig),
+// so a `tls:` block in YAML is honored.
+func (r *tfoOTLPReceiver) startHTTP(ctx context.Context, host component.Host) error {
 	endpoint := r.cfg.Protocols.HTTP.NetAddr.Endpoint
 	if endpoint == "" {
 		endpoint = DefaultHTTPEndpoint
@@ -224,15 +279,19 @@ func (r *tfoOTLPReceiver) startHTTP(ctx context.Context) error {
 		logsPath = defaultLogsURLPath
 	}
 
-	mux.HandleFunc(tracesPath, r.handleTraces)
-	mux.HandleFunc(metricsPath, r.handleMetrics)
-	mux.HandleFunc(logsPath, r.handleLogs)
+	if r.cfg.DisableV1Endpoints {
+		r.logger.Info("TFO OTLP HTTP v1 endpoints disabled (v2-only, authenticated ingest)")
+	} else {
+		mux.HandleFunc(tracesPath, r.handleTraces)
+		mux.HandleFunc(metricsPath, r.handleMetrics)
+		mux.HandleFunc(logsPath, r.handleLogs)
 
-	r.logger.Info("TFO OTLP HTTP v1 endpoints registered",
-		zap.String("traces", tracesPath),
-		zap.String("metrics", metricsPath),
-		zap.String("logs", logsPath),
-	)
+		r.logger.Info("TFO OTLP HTTP v1 endpoints registered (unauthenticated — do not expose publicly)",
+			zap.String("traces", tracesPath),
+			zap.String("metrics", metricsPath),
+			zap.String("logs", logsPath),
+		)
+	}
 
 	// v2 endpoints (TFO Platform) - served on same port
 	if r.cfg.EnableV2Endpoints {
@@ -247,19 +306,32 @@ func (r *tfoOTLPReceiver) startHTTP(ctx context.Context) error {
 		)
 	}
 
-	r.httpServer = &http.Server{
-		Addr:           endpoint,
-		Handler:        mux,
-		ReadTimeout:    30 * time.Second,
-		WriteTimeout:   30 * time.Second,
-		MaxHeaderBytes: 1 << 20,
+	var exts map[component.ID]component.Component
+	if host != nil {
+		exts = host.GetExtensions()
+	}
+
+	// Ensure the listen address from NetAddr is honored by ToListener.
+	r.cfg.Protocols.HTTP.NetAddr.Endpoint = endpoint
+
+	// ToServer applies TLS config, CORS, auth and body-size limits from config.
+	httpServer, err := r.cfg.Protocols.HTTP.ToServer(ctx, exts, r.settings.TelemetrySettings, mux)
+	if err != nil {
+		return fmt.Errorf("failed to build HTTP server: %w", err)
+	}
+	r.httpServer = httpServer
+
+	// ToListener wraps the listener with TLS when a tls: block is configured.
+	lis, err := r.cfg.Protocols.HTTP.ToListener(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to create HTTP listener: %w", err)
 	}
 
 	r.shutdownWG.Add(1)
 	go func() {
 		defer r.shutdownWG.Done()
 		r.logger.Info("TFO OTLP HTTP server listening", zap.String("endpoint", endpoint))
-		if err := r.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := r.httpServer.Serve(lis); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			r.logger.Error("HTTP server error", zap.Error(err))
 		}
 	}()
@@ -500,6 +572,28 @@ func (r *tfoOTLPReceiver) validateV2Auth(w http.ResponseWriter, req *http.Reques
 			)
 			http.Error(w, `{"error": "invalid TelemetryFlow API Key Secret format (expected tfs_xxx)"}`, http.StatusUnauthorized)
 			return false
+		}
+
+		// Cryptographically verify the secret via the wired authenticator
+		// extension (constant-time comparison). This is the real secret check:
+		// a well-formed but incorrect secret is rejected.
+		if r.verifier != nil {
+			if !r.verifier.VerifyInbound(keyID, keySecret) {
+				r.logger.Warn("v2 endpoint access denied: API Key Secret verification failed",
+					zap.String("path", req.URL.Path),
+					zap.String("key_id", keyID),
+					zap.String("remote_addr", req.RemoteAddr),
+				)
+				http.Error(w, `{"error": "invalid TelemetryFlow API credentials"}`, http.StatusUnauthorized)
+				return false
+			}
+		} else {
+			// validate_secret is on but no authenticator extension is wired:
+			// only presence/format are enforced. Warn so operators wire one.
+			r.logger.Warn("validate_secret enabled but no authenticator extension wired; "+
+				"API Key Secret is not cryptographically verified — set v2_auth.authenticator",
+				zap.String("path", req.URL.Path),
+			)
 		}
 	}
 

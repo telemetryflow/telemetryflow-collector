@@ -22,8 +22,9 @@
 # Extensions — auth + identity + health
 # -----------------------------------------------------------------------------
 extensions:
+  # Loopback only. In Kubernetes, bind the pod IP so kubelet probes can reach it.
   health_check:
-    endpoint: "0.0.0.0:13133"
+    endpoint: "127.0.0.1:13133"
 
   # API key management for the TFO Platform (v2 endpoints)
   tfoauth:
@@ -46,13 +47,26 @@ receivers:
     protocols:
       grpc:
         endpoint: "0.0.0.0:4317"
+        # Secure-by-default: TLS (min 1.2) on the public gRPC ingest gateway.
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
       http:
         endpoint: "0.0.0.0:4318"
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
     # v2 /v2/{traces,metrics,logs} require X-TelemetryFlow-Key-ID/-Secret headers
     enable_v2_endpoints: true
+    # Internet-facing: set true to serve only authenticated v2 endpoints.
+    disable_v1_endpoints: false
     v2_auth:
       required: true
-      validate_secret: false
+      # Validate the secret cryptographically via the tfoauth extension.
+      validate_secret: true
+      authenticator: tfoauth
 
 # -----------------------------------------------------------------------------
 # Processors — memory guard, resource tags, batching

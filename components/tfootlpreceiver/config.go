@@ -17,6 +17,7 @@ package tfootlpreceiver
 import (
 	"errors"
 
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confighttp"
 )
@@ -35,6 +36,14 @@ type Config struct {
 	// Default: true
 	EnableV2Endpoints bool `mapstructure:"enable_v2_endpoints"`
 
+	// DisableV1Endpoints disables the unauthenticated v1 OTLP HTTP endpoints
+	// (/v1/traces, /v1/metrics, /v1/logs). The v1 endpoints are open (no auth)
+	// for OTEL Community compatibility and share the HTTP listener with v2.
+	// For internet-facing deployments set this to true so only the
+	// authenticated v2 endpoints are served (defense against anonymous ingest).
+	// Default: false (v1 remains available for backward compatibility).
+	DisableV1Endpoints bool `mapstructure:"disable_v1_endpoints"`
+
 	// V2Auth configures authentication for v2 endpoints.
 	// Only applies when EnableV2Endpoints is true.
 	V2Auth V2AuthConfig `mapstructure:"v2_auth"`
@@ -50,9 +59,20 @@ type V2AuthConfig struct {
 	// If empty and Required is true, any non-empty API Key ID is accepted.
 	ValidAPIKeyIDs []string `mapstructure:"valid_api_key_ids"`
 
-	// ValidateSecret when true, also validates the API Key Secret.
-	// Default: false (only validates API Key ID presence)
+	// ValidateSecret when true, the API Key Secret is validated — not just the
+	// presence/format of the API Key ID. When an Authenticator extension is
+	// wired (the recommended secure path), the secret is cryptographically
+	// verified by that extension; otherwise only the secret's presence and
+	// format are enforced as a floor.
+	// Default: true (secure-by-default).
 	ValidateSecret bool `mapstructure:"validate_secret"`
+
+	// Authenticator optionally references a server-side auth extension
+	// (e.g. the tfoauth extension) used to cryptographically verify the
+	// inbound API Key Secret. This is the recommended secure wiring for
+	// validate_secret: the extension — not the receiver config — holds the
+	// secret material, so secrets never live in the receiver YAML.
+	Authenticator *component.ID `mapstructure:"authenticator"`
 }
 
 // ProtocolsConfig defines the protocol configurations.

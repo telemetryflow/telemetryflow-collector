@@ -21,21 +21,27 @@
 #   docker-compose down
 #
 # =============================================================================
-# OTLP HTTP Endpoints (v1 + v2 on same port 4318)
+# OTLP Endpoints (v1 + v2 on the same ports — TLS enabled by default)
 # =============================================================================
+# The bundled configs/tfo-collector.yaml enables TLS (min 1.2) on both the gRPC
+# (4317) and HTTP (4318) receivers. Mount a TLS cert/key and point
+# TELEMETRYFLOW_TLS_CERT_FILE / TELEMETRYFLOW_TLS_KEY_FILE at them (see below).
+# All endpoints below are therefore https/TLS.
 #
-#   v1 Endpoints (Community/Open - NO AUTH REQUIRED):
-#     POST http://localhost:4318/v1/traces
-#     POST http://localhost:4318/v1/metrics
-#     POST http://localhost:4318/v1/logs
+#   v1 Endpoints (Community/Open - NO AUTH — do NOT expose publicly):
+#     POST https://localhost:4318/v1/traces
+#     POST https://localhost:4318/v1/metrics
+#     POST https://localhost:4318/v1/logs
+#     For internet-facing deployments set receivers.tfootlp.disable_v1_endpoints: true
+#     so only the authenticated v2 endpoints are served.
 #
-#   v2 Endpoints (TFO Platform - AUTH REQUIRED):
+#   v2 Endpoints (TFO Platform - AUTH REQUIRED, secret cryptographically verified):
 #     Headers: X-TelemetryFlow-Key-ID, X-TelemetryFlow-Key-Secret
-#     POST http://localhost:4318/v2/traces
-#     POST http://localhost:4318/v2/metrics
-#     POST http://localhost:4318/v2/logs
+#     POST https://localhost:4318/v2/traces
+#     POST https://localhost:4318/v2/metrics
+#     POST https://localhost:4318/v2/logs
 #
-#   gRPC (Both versions via same port):
+#   gRPC (Both versions via same port, TLS):
 #     localhost:4317
 #
 # =============================================================================
@@ -67,22 +73,30 @@ services:
       - TELEMETRYFLOW_COLLECTOR_NAME=${TELEMETRYFLOW_COLLECTOR_NAME:-TelemetryFlow Collector}
       - TELEMETRYFLOW_ENVIRONMENT=${TELEMETRYFLOW_ENVIRONMENT:-production}
       - TELEMETRYFLOW_DATACENTER=${TELEMETRYFLOW_DATACENTER:-default}
+      # TLS for the OTLP receivers (secure-by-default). Point these at the
+      # mounted cert/key (see the commented certs volume below).
+      - TELEMETRYFLOW_TLS_CERT_FILE=${TELEMETRYFLOW_TLS_CERT_FILE:-/etc/tfo-collector/certs/tls.crt}
+      - TELEMETRYFLOW_TLS_KEY_FILE=${TELEMETRYFLOW_TLS_KEY_FILE:-/etc/tfo-collector/certs/tls.key}
       # Logging
       - LOG_LEVEL=${LOG_LEVEL:-info}
 
-    # Port mappings
+    # Port mappings. Only the TLS ingest gateway (4317/4318), health, and the
+    # Prometheus scrape ports are published. zPages (55679) and pprof (1777) are
+    # bound to loopback inside the container and are intentionally not published;
+    # reach them with `docker exec` or an SSH tunnel.
     ports:
-      - "${OTLP_GRPC_PORT:-4317}:4317" # OTLP gRPC
-      - "${OTLP_HTTP_PORT:-4318}:4318" # OTLP HTTP (v1 + v2)
+      - "${OTLP_GRPC_PORT:-4317}:4317" # OTLP gRPC (TLS)
+      - "${OTLP_HTTP_PORT:-4318}:4318" # OTLP HTTP (v1 + v2, TLS)
       - "${METRICS_PORT:-8888}:8888" # Prometheus metrics (self)
       - "${PROMETHEUS_EXPORTER_PORT:-8889}:8889" # Prometheus exporter
       - "${HEALTH_PORT:-13133}:13133" # Health check
-      - "${ZPAGES_PORT:-55679}:55679" # zPages
-      - "${PPROF_PORT:-1777}:1777" # pprof
 
     # Volume mounts
     volumes:
       - ./configs/tfo-collector.yaml:/etc/tfo-collector/tfo-collector.yaml:ro
+      # Mount a TLS cert/key for the OTLP receivers (required by the TLS config).
+      # Create a dir with tls.crt + tls.key, then uncomment:
+      # - ./certs:/etc/tfo-collector/certs:ro
       - tfo-collector-queue:/var/lib/tfo-collector
       - tfo-collector-logs:/var/log/tfo-collector
 

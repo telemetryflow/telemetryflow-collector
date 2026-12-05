@@ -49,17 +49,19 @@
 # EXTENSIONS - TFO Authentication and Identity
 # =============================================================================
 extensions:
-  # Health check extension
+  # Health check extension — bound to loopback. For orchestrators whose health
+  # probes originate off-host (e.g. Kubernetes kubelet), bind the pod IP in the
+  # k8s manifests instead; see deploy/kubernetes/configmap.yaml.
   health_check:
-    endpoint: "0.0.0.0:13133"
+    endpoint: "127.0.0.1:13133"
 
-  # zPages extension for debugging
+  # zPages extension for debugging — loopback only (access via port-forward).
   zpages:
-    endpoint: "0.0.0.0:55679"
+    endpoint: "127.0.0.1:55679"
 
-  # pprof extension for profiling
+  # pprof extension for profiling — loopback only (access via port-forward).
   pprof:
-    endpoint: "0.0.0.0:1777"
+    endpoint: "127.0.0.1:1777"
 
   # TFO Authentication Extension - API key management for TFO Platform
   tfoauth:
@@ -88,19 +90,40 @@ receivers:
       grpc:
         endpoint: "0.0.0.0:4317"
         max_recv_msg_size_mib: 4
+        # Secure-by-default: TLS (min 1.2) on the public gRPC ingest gateway.
+        # Provide cert/key via env; agents connect over TLS by default.
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
       http:
         endpoint: "0.0.0.0:4318"
         transport: tcp
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
         cors:
+          # Restrict CORS to known dashboard origins — never "*" in production.
           allowed_origins:
-            - "*"
+            - "https://app.telemetryflow.id"
           allowed_headers:
-            - "*"
+            - "Content-Type"
+            - "X-TelemetryFlow-Key-ID"
+            - "X-TelemetryFlow-Key-Secret"
+            - "X-TelemetryFlow-Agent-ID"
+            - "X-TelemetryFlow-Collector-ID"
     # Enable v2 endpoints with authentication
     enable_v2_endpoints: true
+    # For internet-facing deployments, set disable_v1_endpoints: true so only the
+    # authenticated v2 endpoints are served (v1 is unauthenticated, OTEL-community).
+    disable_v1_endpoints: false
     v2_auth:
       required: true
-      validate_secret: false
+      # Secure-by-default: validate the API Key Secret (not just the ID), and
+      # verify it cryptographically via the tfoauth extension.
+      validate_secret: true
+      authenticator: tfoauth
 
   # Standard OTLP receiver (alternative, for v1-only traffic)
   # otlp:
@@ -308,9 +331,11 @@ exporters:
     sampling_initial: 5
     sampling_thereafter: 200
 
-  # Prometheus exporter for metrics scraping (with exemplars support)
+  # Prometheus exporter for metrics scraping (with exemplars support).
+  # Loopback-only by default; scrape via a local agent or port-forward. In
+  # Kubernetes bind the pod IP so Prometheus can scrape (see k8s manifests).
   prometheus:
-    endpoint: "0.0.0.0:8889"
+    endpoint: "127.0.0.1:8889"
     namespace: telemetryflow
     const_labels:
       collector: tfo-collector
@@ -357,11 +382,16 @@ exporters:
       enabled: true
       queue_size: 1000
 
-  # Standard OTLP gRPC exporter for other backends (uncomment to enable)
+  # Standard OTLP gRPC exporter for other backends (uncomment to enable).
+  # Keep TLS verification ON — never ship insecure: true to production.
   # otlp_grpc:
   #   endpoint: "other-backend:4317"
   #   tls:
-  #     insecure: true
+  #     insecure: false
+  #     min_version: "1.2"
+  #     # ca_file: "/etc/tfo-collector/certs/backend-ca.pem"
+  #   # auth:
+  #   #   authenticator: tfoauth
 
   # File exporter for local storage (uncomment to enable)
   # file:
@@ -445,5 +475,7 @@ service:
         - pull:
             exporter:
               prometheus:
-                host: "0.0.0.0"
+                # Self-observability metrics — loopback only. In Kubernetes bind
+                # the pod IP so Prometheus can scrape (see k8s manifests).
+                host: "127.0.0.1"
                 port: 8888

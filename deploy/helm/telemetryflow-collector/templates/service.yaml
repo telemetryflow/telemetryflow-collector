@@ -34,7 +34,5 @@ spec:
       port: {{ .Values.ports.health }}
       targetPort: health
       protocol: TCP
-    - name: zpages
-      port: {{ .Values.ports.zpages }}
-      targetPort: zpages
-      protocol: TCP
+    # zpages/pprof are loopback-only in the collector config and are not
+    # exposed through the Service — reach them via kubectl port-forward.

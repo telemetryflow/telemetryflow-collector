@@ -63,14 +63,16 @@
 # EXTENSIONS
 # =============================================================================
 extensions:
+  # Loopback only (bind pod IP in k8s for kubelet probes).
   health_check:
-    endpoint: "0.0.0.0:13133"
+    endpoint: "127.0.0.1:13133"
 
+  # Debug/profiling — loopback only (access via port-forward).
   zpages:
-    endpoint: "0.0.0.0:55679"
+    endpoint: "127.0.0.1:55679"
 
   pprof:
-    endpoint: "0.0.0.0:1777"
+    endpoint: "127.0.0.1:1777"
 
   # TFO Authentication — credentials injected from agent or env vars
   tfoauth:
@@ -98,20 +100,33 @@ receivers:
       grpc:
         endpoint: "0.0.0.0:4317"
         max_recv_msg_size_mib: 8 # increased for large K8s metric batches
+        # Secure-by-default: TLS (min 1.2) on the public gRPC ingest gateway.
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
       http:
         endpoint: "0.0.0.0:4318"
         transport: tcp
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
         cors:
+          # Restrict CORS to known origins — never "*" in production.
           allowed_origins:
-            - "*"
+            - "https://app.telemetryflow.id"
           allowed_headers:
-            - "*"
+            - "Content-Type"
             - "X-TelemetryFlow-Key-ID"
             - "X-TelemetryFlow-Key-Secret"
     enable_v2_endpoints: true
+    # Internet-facing: set true to serve only authenticated v2 endpoints.
+    disable_v1_endpoints: false
     v2_auth:
       required: true
       validate_secret: true
+      authenticator: tfoauth
 
 # =============================================================================
 # PROCESSORS
@@ -296,8 +311,9 @@ exporters:
     sampling_initial: 2
     sampling_thereafter: 500
 
+  # Loopback only; bind pod IP in k8s if scraped by Prometheus.
   prometheus:
-    endpoint: "0.0.0.0:8889"
+    endpoint: "127.0.0.1:8889"
     namespace: telemetryflow
     const_labels:
       collector: tfo-agent-collector
@@ -453,5 +469,6 @@ service:
         - pull:
             exporter:
               prometheus:
-                host: "0.0.0.0"
+                # Self-observability metrics — loopback only (bind pod IP in k8s).
+                host: "127.0.0.1"
                 port: 8888

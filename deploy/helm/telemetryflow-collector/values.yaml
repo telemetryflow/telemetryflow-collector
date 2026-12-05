@@ -125,12 +125,14 @@ extraEnv: []
 # -- Collector configuration (rendered into ConfigMap)
 config:
   extensions:
+    # Bound to the pod IP so the kubelet can run liveness/readiness probes.
     health_check:
       endpoint: "0.0.0.0:13133"
+    # Debug/profiling — loopback only. Reach via kubectl port-forward/exec.
     zpages:
-      endpoint: "0.0.0.0:55679"
+      endpoint: "127.0.0.1:55679"
     pprof:
-      endpoint: "0.0.0.0:1777"
+      endpoint: "127.0.0.1:1777"
     tfoauth:
       api_key_id: "${env:TELEMETRYFLOW_API_KEY_ID}"
       api_key_secret: "${env:TELEMETRYFLOW_API_KEY_SECRET}"
@@ -149,18 +151,35 @@ config:
         grpc:
           endpoint: "0.0.0.0:4317"
           max_recv_msg_size_mib: 4
+          # Secure-by-default: TLS (min 1.2) on the public gRPC ingest gateway.
+          # Mount a TLS secret and point these env vars at the cert/key paths.
+          tls:
+            cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+            key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+            min_version: "1.2"
         http:
           endpoint: "0.0.0.0:4318"
           transport: tcp
+          tls:
+            cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+            key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+            min_version: "1.2"
           cors:
+            # Restrict CORS to known origins — never "*" in production.
             allowed_origins:
-              - "*"
+              - "https://app.telemetryflow.id"
             allowed_headers:
-              - "*"
+              - "Content-Type"
+              - "X-TelemetryFlow-Key-ID"
+              - "X-TelemetryFlow-Key-Secret"
+              - "X-TelemetryFlow-Agent-ID"
+              - "X-TelemetryFlow-Collector-ID"
       enable_v2_endpoints: true
       v2_auth:
         required: true
-        validate_secret: false
+        # Validate the secret cryptographically via the tfoauth extension.
+        validate_secret: true
+        authenticator: tfoauth
 
   processors:
     batch:

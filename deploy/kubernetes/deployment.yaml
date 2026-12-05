@@ -51,7 +51,7 @@ spec:
             - sh
             - -c
             - |
-              until wget -qO- http://tfo-backend.telemetryflow.svc.cluster.local:3100/health >/dev/null 2>&1; do
+              until wget -qO- https://tfo-backend.telemetryflow.svc.cluster.local:3100/health >/dev/null 2>&1; do
                 echo "Waiting for tfo-backend..."; sleep 5
               done
               echo "tfo-backend is ready."
@@ -73,6 +73,9 @@ spec:
             - -c
             - /etc/tfo-collector/tfo-collector.yaml
 
+          # Only the TLS ingest gateway, scrape, and probe ports are declared.
+          # zpages (55679) and pprof (1777) are bound to loopback in the config
+          # and are intentionally NOT exposed — reach them via kubectl port-forward.
           ports:
             - name: otlp-grpc
               containerPort: 4317
@@ -88,12 +91,6 @@ spec:
               protocol: TCP
             - name: health
               containerPort: 13133
-              protocol: TCP
-            - name: zpages
-              containerPort: 55679
-              protocol: TCP
-            - name: pprof
-              containerPort: 1777
               protocol: TCP
 
           env:
@@ -112,10 +109,11 @@ spec:
                   fieldPath: spec.nodeName
 
             # TFO Platform endpoint — must point to backend REST API (NOT the OTLP collector port)
-            # Format: http://<backend-service>:<port>/api/v2 (in-cluster)
+            # Format: https://<backend-service>:<port>/api/v2 (in-cluster, TLS)
             #         https://api.telemetryflow.id (external)
+            # The backend must serve TLS on this port; use https in all environments.
             - name: TELEMETRYFLOW_ENDPOINT
-              value: "http://tfo-backend.telemetryflow.svc.cluster.local:3100/api/v2"
+              value: "https://tfo-backend.telemetryflow.svc.cluster.local:3100/api/v2"
 
             # API credentials from Secret
             # Create secret: kubectl create secret generic tfo-collector-credentials \

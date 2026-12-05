@@ -107,12 +107,9 @@ spec:
             - name: health
               containerPort: {{ .Values.ports.health }}
               protocol: TCP
-            - name: zpages
-              containerPort: {{ .Values.ports.zpages }}
-              protocol: TCP
-            - name: pprof
-              containerPort: {{ .Values.ports.pprof }}
-              protocol: TCP
+            # zpages ({{ .Values.ports.zpages }}) and pprof ({{ .Values.ports.pprof }})
+            # bind to loopback in the collector config and are intentionally NOT
+            # exposed as container ports — reach them via kubectl port-forward.
           # startupProbe: up to 90s (18×5s) for cold start
           startupProbe:
             httpGet:

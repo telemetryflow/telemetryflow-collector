@@ -16,6 +16,7 @@ package tfoauthextension
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,6 +80,34 @@ func (e *tfoAuthExtension) GetAPIKeyID() string {
 // Implements the AuthProvider interface for tfoexporter.
 func (e *tfoAuthExtension) GetAPIKeySecret() string {
 	return string(e.cfg.APIKeySecret)
+}
+
+// VerifyInbound cryptographically verifies an inbound API Key ID + Secret pair
+// presented by a client to the TFO OTLP receiver's authenticated (v2) endpoints.
+//
+// Verification uses crypto/subtle.ConstantTimeCompare for both the key ID and
+// the secret so that comparison time does not leak how much of a credential
+// matched. The configured credential pair (api_key_id / api_key_secret) is the
+// source of truth; the receiver never stores secret material itself.
+//
+// It returns false (fail-closed) when the extension is in passthrough mode
+// (no credentials configured) — a receiver that requires secret validation
+// must be wired to an extension that actually holds credentials.
+func (e *tfoAuthExtension) VerifyInbound(keyID, keySecret string) bool {
+	wantID := string(e.cfg.APIKeyID)
+	wantSecret := string(e.cfg.APIKeySecret)
+
+	// Fail-closed: cannot verify a secret we do not hold.
+	if wantID == "" || wantSecret == "" {
+		return false
+	}
+
+	idMatch := subtle.ConstantTimeCompare([]byte(keyID), []byte(wantID)) == 1
+	secretMatch := subtle.ConstantTimeCompare([]byte(keySecret), []byte(wantSecret)) == 1
+
+	// Evaluate both before returning so the branch does not short-circuit and
+	// leak which field failed via timing.
+	return idMatch && secretMatch
 }
 
 // validateCredentials validates the API key against the validation endpoint.
