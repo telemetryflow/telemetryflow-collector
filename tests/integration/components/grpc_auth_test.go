@@ -113,7 +113,7 @@ func TestGRPCServerAuthenticator_EnforcesAPIKey(t *testing.T) {
 	rc.Protocols.HTTP = nil
 	rc.Protocols.GRPC.NetAddr.Endpoint = addr
 	rc.Protocols.GRPC.NetAddr.Transport = confignet.TransportTypeTCP
-	rc.Protocols.GRPC.ServerConfig.Auth = configoptional.Some(configauth.Config{AuthenticatorID: authID})
+	rc.Protocols.GRPC.Auth = configoptional.Some(configauth.Config{AuthenticatorID: authID})
 
 	sink := new(consumertest.TracesSink)
 	recv, err := recvFactory.CreateTraces(ctx, receivertest.NewNopSettings(component.MustNewType("tfootlp")), rc, sink)
