@@ -1,0 +1,153 @@
+# =============================================================================
+# TelemetryFlow Collector — dual OTLP ingest: gRPC + HTTP (gRPC is the default)
+# =============================================================================
+# The collector accepts telemetry over BOTH OTLP transports at once, so an
+# agent (or any OTLP client) can send via EITHER method against the same
+# collector — no per-transport collector swap needed:
+#
+#   * gRPC — :4317  (DEFAULT / RECOMMENDED, secure)   <- matches the agent's
+#              secure-by-default transport. OTLP service methods, no URL path.
+#   * HTTP — :4318  (secure ALTERNATIVE)              <- use when a proxy/LB
+#              blocks gRPC. TFO ingest paths /v2/{traces,metrics,logs}.
+#
+# Both listeners are secure-by-default here: TLS (min 1.2) + per-request
+# API-key auth. The client authenticates with
+# x-telemetryflow-key-id / x-telemetryflow-key-secret (gRPC metadata or HTTP
+# headers), verified by the tfoauth extension — the SAME scheme on both.
+#
+# NOTE ON THE EXPORT SIDE: the collector forwards to the TFO Platform via the
+# `tfo` exporter, which is an HTTP (v2 API) client only — it is NOT a
+# grpc-vs-http choice, so there is no separate "grpc exporter" variant to show.
+# The two transports documented here are the two INGEST (receive) methods.
+#
+# Usage:
+#   export TELEMETRYFLOW_API_KEY_ID=tfk_xxx
+#   export TELEMETRYFLOW_API_KEY_SECRET=tfs_xxx
+#   export TELEMETRYFLOW_TLS_CERT_FILE=/etc/tfo-collector/tls/tls.crt
+#   export TELEMETRYFLOW_TLS_KEY_FILE=/etc/tfo-collector/tls/tls.key
+#   tfo-collector validate --config configs/example/transport-dual-ingest.yaml
+#   tfo-collector         --config configs/example/transport-dual-ingest.yaml
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Extensions — auth + identity + health
+# -----------------------------------------------------------------------------
+extensions:
+  health_check:
+    endpoint: "127.0.0.1:13133"
+
+  # API key management — verifies x-telemetryflow-key-id / -secret for BOTH
+  # the gRPC and HTTP ingest transports.
+  tfoauth:
+    api_key_id: "${env:TELEMETRYFLOW_API_KEY_ID}"
+    api_key_secret: "${env:TELEMETRYFLOW_API_KEY_SECRET}"
+
+  tfoidentity:
+    id: "${env:TELEMETRYFLOW_COLLECTOR_ID}"
+    name: "TelemetryFlow Collector"
+    tags:
+      environment: "${env:TELEMETRYFLOW_ENVIRONMENT:-production}"
+    enrich_resources: true
+
+# -----------------------------------------------------------------------------
+# Receivers — BOTH OTLP transports accepted at once
+# -----------------------------------------------------------------------------
+receivers:
+  tfootlp:
+    protocols:
+      # === Method 1: gRPC on :4317 — DEFAULT / RECOMMENDED ===================
+      # Native OTLP gRPC. No URL path. Secure: TLS + per-request API-key auth.
+      grpc:
+        endpoint: "0.0.0.0:4317"
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
+        # Every Export call must carry x-telemetryflow-key-id/-secret metadata.
+        auth:
+          authenticator: tfoauth
+
+      # === Method 2: HTTP on :4318 — secure ALTERNATIVE =====================
+      # OTLP/HTTP. Serves the TFO ingest paths /v2/{traces,metrics,logs}.
+      # Secure: TLS + v2 API-key headers (enforced by v2_auth below).
+      http:
+        endpoint: "0.0.0.0:4318"
+        tls:
+          cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
+          key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
+          min_version: "1.2"
+
+    # v2 /v2/{traces,metrics,logs} require X-TelemetryFlow-Key-ID/-Secret headers.
+    enable_v2_endpoints: true
+    # Internet-facing: set true to serve ONLY authenticated v2 endpoints.
+    disable_v1_endpoints: false
+    v2_auth:
+      required: true
+      validate_secret: true
+      authenticator: tfoauth
+
+# -----------------------------------------------------------------------------
+# Processors — memory guard, resource tags, batching
+# -----------------------------------------------------------------------------
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+
+  resource:
+    attributes:
+      - key: service.namespace
+        value: telemetryflow
+        action: upsert
+      - key: deployment.environment
+        value: "${env:TELEMETRYFLOW_ENVIRONMENT:-production}"
+        action: upsert
+
+  batch:
+    timeout: 200ms
+    send_batch_size: 8192
+
+# -----------------------------------------------------------------------------
+# Exporter — TFO Platform (HTTP v2 API; not a grpc/http toggle)
+# -----------------------------------------------------------------------------
+exporters:
+  tfo:
+    endpoint: "${env:TELEMETRYFLOW_ENDPOINT:-https://api.telemetryflow.id}"
+    use_v2_api: true
+    auth:
+      extension: tfoauth
+    collector_identity: tfoidentity
+    timeout: 30s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+# -----------------------------------------------------------------------------
+# Service — a single pipeline set fed by BOTH ingest transports
+# -----------------------------------------------------------------------------
+service:
+  extensions: [health_check, tfoauth, tfoidentity]
+
+  pipelines:
+    traces:
+      receivers: [tfootlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [tfo]
+
+    metrics:
+      receivers: [tfootlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [tfo]
+
+    logs:
+      receivers: [tfootlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [tfo]
+
+  telemetry:
+    logs:
+      level: info
+      encoding: json
