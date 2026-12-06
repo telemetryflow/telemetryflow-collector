@@ -25,7 +25,9 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 )
@@ -35,23 +37,57 @@ const (
 	requestTimeout = 5 * time.Second
 )
 
-func main() {
-	url := os.Getenv("TFO_HEALTHCHECK_URL")
-	if url == "" {
-		url = defaultURL
+// resolveURL normalizes and validates the healthcheck target. The value comes
+// from TFO_HEALTHCHECK_URL, which is operator-controlled deployment
+// configuration rather than external user input. Restricting the scheme to
+// http/https rejects non-HTTP SSRF vectors (file://, gopher://, unix://, ...)
+// as defense in depth before the URL ever reaches an HTTP client.
+func resolveURL(raw string) (string, error) {
+	if raw == "" {
+		raw = defaultURL
 	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid healthcheck URL %q: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("unsupported healthcheck URL scheme %q (want http or https)", u.Scheme)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("healthcheck URL %q is missing a host", raw)
+	}
+	return u.String(), nil
+}
 
+// probe performs a single GET against the collector health_check extension and
+// returns nil when the endpoint reports healthy (any 2xx/3xx status).
+func probe(target string) error {
 	client := &http.Client{Timeout: requestTimeout}
 
-	resp, err := client.Get(url)
+	// #nosec G704 -- target is operator-controlled deployment configuration
+	// (TFO_HEALTHCHECK_URL), not external user input, and resolveURL has already
+	// constrained it to a well-formed http/https URL.
+	resp, err := client.Get(target)
 	if err != nil {
-		os.Exit(1)
+		return fmt.Errorf("healthcheck request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// Healthy responses are any 2xx/3xx status; the health_check extension
-	// returns 200 when serving and 503 when the pipeline is not ready.
+	// The health_check extension returns 200 when serving and 503 when the
+	// pipeline is not ready.
 	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		return fmt.Errorf("unhealthy status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func main() {
+	target, err := resolveURL(os.Getenv("TFO_HEALTHCHECK_URL"))
+	if err != nil {
+		os.Exit(1)
+	}
+
+	if err := probe(target); err != nil {
 		os.Exit(1)
 	}
 
