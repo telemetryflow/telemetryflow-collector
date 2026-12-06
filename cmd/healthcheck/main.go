@@ -47,7 +47,7 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Healthy responses are any 2xx/3xx status; the health_check extension
 	// returns 200 when serving and 503 when the pipeline is not ready.
