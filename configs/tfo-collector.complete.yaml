@@ -89,7 +89,9 @@ receivers:
     protocols:
       grpc:
         endpoint: "0.0.0.0:4317"
-        max_recv_msg_size_mib: 4
+        # Raised from gRPC default 4 MiB — the agent batches all registered series
+        # per cycle (≈14k metrics ≈ >4 MiB), which 4 MiB rejected (ResourceExhausted).
+        max_recv_msg_size_mib: 32
         # Secure-by-default: TLS (min 1.2) on the public gRPC ingest gateway.
         # Provide cert/key via env; agents connect over TLS by default.
         tls:

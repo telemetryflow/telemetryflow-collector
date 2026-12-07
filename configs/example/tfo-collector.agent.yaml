@@ -99,7 +99,7 @@ receivers:
     protocols:
       grpc:
         endpoint: "0.0.0.0:4317"
-        max_recv_msg_size_mib: 8 # increased for large K8s metric batches
+        max_recv_msg_size_mib: 32 # large K8s metric batches (agent ≈14k series/cycle)
         # Secure-by-default: TLS (min 1.2) on the public gRPC ingest gateway.
         tls:
           cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"

@@ -59,6 +59,9 @@ receivers:
       # Native OTLP gRPC. No URL path. Secure: TLS + per-request API-key auth.
       grpc:
         endpoint: "0.0.0.0:4317"
+        # Raised from gRPC default 4 MiB — the agent batches all registered series
+        # per cycle (≈14k metrics ≈ >4 MiB), which 4 MiB rejected (ResourceExhausted).
+        max_recv_msg_size_mib: 32
         tls:
           cert_file: "${env:TELEMETRYFLOW_TLS_CERT_FILE}"
           key_file: "${env:TELEMETRYFLOW_TLS_KEY_FILE}"
